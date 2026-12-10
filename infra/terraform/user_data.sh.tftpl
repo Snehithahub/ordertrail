@@ -1,0 +1,36 @@
+#!/bin/bash
+# Boots an Amazon Linux 2023 instance into an OrderTrail app server.
+set -euo pipefail
+exec > >(tee /var/log/ordertrail-boot.log) 2>&1
+
+dnf install -y docker
+systemctl enable --now docker
+
+# Encrypted EBS data volume (/dev/xvdf in the launch template): format once, mount at /data.
+DEV=/dev/xvdf
+for _ in $(seq 1 30); do [ -e "$DEV" ] && break; sleep 2; done
+if ! blkid "$DEV" >/dev/null 2>&1; then mkfs -t xfs "$DEV"; fi
+mkdir -p /data
+grep -q "/data " /etc/fstab || echo "$DEV /data xfs defaults,nofail 0 2" >> /etc/fstab
+mount -a
+mkdir -p /data/reports && chown 10001:10001 /data/reports
+
+REGISTRY="${account_id}.dkr.ecr.${region}.amazonaws.com"
+aws ecr get-login-password --region "${region}" | docker login --username AWS --password-stdin "$REGISTRY"
+
+API_KEY=""
+%{ if api_key_param != "" ~}
+API_KEY=$(aws ssm get-parameter --region "${region}" --name "${api_key_param}" --with-decryption --query Parameter.Value --output text)
+%{ endif ~}
+
+docker run -d --name ordertrail --restart=always -p 8080:8080 \
+  -v /data/reports:/data/reports \
+  -e OT_AWS_REGION="${region}" \
+  -e OT_PG_HOST="${db_host}" \
+  -e OT_PG_SECRET_ARN="${db_secret_arn}" \
+  -e OT_DDB_TABLE="${table}" \
+  -e OT_REPORT_DIR=/data/reports \
+  -e OT_API_KEY="$API_KEY" \
+  --log-driver=awslogs --log-opt awslogs-region="${region}" --log-opt awslogs-group="${log_group}" \
+  --log-opt awslogs-stream="$(cat /sys/devices/virtual/dmi/id/board_asset_tag 2>/dev/null || hostname)" \
+  "$REGISTRY/${repo}:${image_tag}"

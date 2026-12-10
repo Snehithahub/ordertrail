@@ -1,0 +1,33 @@
+# Local stand-ins for the AWS services: PostgreSQL for RDS, DynamoDB Local for DynamoDB.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ordertrail
+      POSTGRES_USER: ordertrail
+      POSTGRES_PASSWORD: ordertrail
+    ports: ["5442:5432"]
+    volumes: ["./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ordertrail -d ordertrail"]
+      interval: 2s
+      retries: 30
+
+  dynamodb:
+    image: amazon/dynamodb-local:2.5.4
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    ports: ["8042:8000"]
+
+  api:
+    build: .
+    depends_on:
+      db: {condition: service_healthy}
+      dynamodb: {condition: service_started}
+    environment:
+      OT_PG_DSN: postgresql://ordertrail:ordertrail@db:5432/ordertrail
+      OT_DDB_ENDPOINT_URL: http://dynamodb:8000
+      OT_AWS_REGION: ap-south-1
+      # DynamoDB Local accepts any credentials; on AWS the instance role is used instead.
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    ports: ["8080:8080"]
